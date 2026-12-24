@@ -1,0 +1,72 @@
+
+name: Build Reloaded.Hooks 4.3.2 with PR 32
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout Reloaded.Hooks 4.3.2
+        uses: actions/checkout@v4
+        with:
+          repository: Reloaded-Project/Reloaded.Hooks
+          ref: "4.3.2"
+          path: Reloaded.Hooks
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 7.0.410
+
+      - name: Pin .NET SDK
+        shell: pwsh
+        run: |
+          '{"sdk":{"version":"7.0.410"}}' | Set-Content global.json
+          dotnet --version
+
+      - name: Backport PR 32
+        shell: pwsh
+        run: |
+          $file = "Reloaded.Hooks/source/Reloaded.Hooks/Tools/Utilities.cs"
+
+          $old = 'FindOrCreateBufferInRange(IntPtr.Size, 1, UInt32.MaxValue)'
+          $new = 'FindOrCreateBufferInRange(IntPtr.Size, 1, is64bit ? (nuint)Int32.MaxValue : UInt32.MaxValue)'
+
+          $content = Get-Content $file -Raw
+
+          if ([regex]::Matches($content, [regex]::Escape($old)).Count -ne 2) {
+            throw "Expected exactly two matching allocation calls"
+          }
+
+          $content.Replace($old, $new) | Set-Content $file
+
+          git -C Reloaded.Hooks diff
+
+      - name: Build patched Hooks DLL
+        shell: pwsh
+        run: |
+          dotnet build `
+            Reloaded.Hooks/source/Reloaded.Hooks/Reloaded.Hooks.csproj `
+            -c Release `
+            -f net7.0 `
+            -p:GeneratePackageOnBuild=false
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Build failed"
+          }
+
+          New-Item -ItemType Directory -Force patched-hooks
+
+          Copy-Item `
+            Reloaded.Hooks/source/Reloaded.Hooks/bin/Release/net7.0/Reloaded.Hooks.dll `
+            patched-hooks/
+
+      - name: Upload patched DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloaded.Hooks-4.3.2-pr32
+          path: patched-hooks/
+          if-no-files-found: error
